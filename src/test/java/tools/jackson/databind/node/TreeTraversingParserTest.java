@@ -1,6 +1,7 @@
 package tools.jackson.databind.node;
 
 import java.io.ByteArrayOutputStream;
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.*;
 
@@ -89,25 +90,10 @@ public class TreeTraversingParserTest
         assertEquals(NumberType.DOUBLE, p.getNumberType());
         assertEquals(NumberTypeFP.DOUBLE64, p.getNumberTypeFP());
         assertFalse(p.isNaN());
-        try {
-            p.getShortValue();
-            fail("Should not pass");
-        } catch (InputCoercionException e) {
-            verifyException(e, "has fractional part; cannot convert to `short`");
-        }
-        try {
-            p.getIntValue();
-            fail("Should not pass");
-        } catch (InputCoercionException e) {
-            verifyException(e, "has fractional part; cannot convert to `int`");
-        }
+        assertEquals((short) 12, p.getShortValue());
+        assertEquals(12, p.getIntValue());
         assertEquals(12, p.getValueAsInt(1));
-        try {
-            p.getLongValue();
-            fail("Should not pass");
-        } catch (InputCoercionException e) {
-            verifyException(e, "has fractional part; cannot convert to `long`");
-        }
+        assertEquals(12L, p.getLongValue());
         assertEquals(12L, p.getValueAsLong(2L));
         assertEquals("12.25", p.getString());
 
@@ -337,6 +323,42 @@ public class TreeTraversingParserTest
     // // // Numeric coercion checks, [databind#2189]
 
     @Test
+    public void testFractionalNumbersTruncateLikeStreamingParser() throws Exception
+    {
+        for (String input : List.of("1.5", "-1.5", "255.9", "32767.9")) {
+            try (JsonParser tree = MAPPER.treeAsTokens(MAPPER.readTree(input));
+                    JsonParser stream = MAPPER.createParser(input)) {
+                assertToken(JsonToken.VALUE_NUMBER_FLOAT, tree.nextToken());
+                assertToken(JsonToken.VALUE_NUMBER_FLOAT, stream.nextToken());
+                if (stream.getIntValue() <= 255) {
+                    assertEquals(stream.getByteValue(), tree.getByteValue());
+                }
+                assertEquals(stream.getShortValue(), tree.getShortValue());
+                assertEquals(stream.getIntValue(), tree.getIntValue());
+                assertEquals(stream.getLongValue(), tree.getLongValue());
+                assertEquals(stream.getBigIntegerValue(), tree.getBigIntegerValue());
+            }
+        }
+    }
+
+    // [databind#6558]
+    @Test
+    public void nonFiniteAsBigIntegerFails() throws Exception
+    {
+        final JsonNodeFactory nodes = MAPPER.getNodeFactory();
+        for (JsonNode node : List.of(nodes.numberNode(Double.NaN),
+                nodes.numberNode(Double.POSITIVE_INFINITY),
+                nodes.numberNode(Float.NEGATIVE_INFINITY))) {
+            try (JsonParser p = MAPPER.treeAsTokens(node)) {
+                p.nextToken();
+                InputCoercionException e = assertThrows(InputCoercionException.class,
+                        p::getBigIntegerValue);
+                verifyException(e, "Non-finite value cannot be converted to `BigInteger`");
+            }
+        }
+    }
+
+    @Test
     public void testNumberOverflowInt() throws Exception
     {
         final long tooBig = 1L + Integer.MAX_VALUE;
@@ -431,6 +453,63 @@ public class TreeTraversingParserTest
                 assertEquals(okValue, p.getLongValue());
                 assertToken(JsonToken.END_OBJECT, p.nextToken());
             }
+        }
+    }
+
+    static class DoubleFloatBean {
+        public double d;
+        public float f;
+    }
+
+    private static final String HUGE_INT = "1" + "0".repeat(400);
+
+    // Like streaming parsers, must return +/-Infinity for values outside of
+    // `double` (or `float`) range, instead of failing with `JsonNodeException`
+    @Test
+    public void doubleAndFloatOutOfRange() throws Exception
+    {
+        _verifyInfinite(Double.POSITIVE_INFINITY, DecimalNode.valueOf(new BigDecimal("1e309")));
+        _verifyInfinite(Double.NEGATIVE_INFINITY, DecimalNode.valueOf(new BigDecimal("-1e309")));
+        _verifyInfinite(Double.POSITIVE_INFINITY, BigIntegerNode.valueOf(new BigInteger(HUGE_INT)));
+        _verifyInfinite(Double.NEGATIVE_INFINITY, BigIntegerNode.valueOf(new BigInteger("-" + HUGE_INT)));
+    }
+
+    private void _verifyInfinite(double exp, JsonNode n) throws Exception
+    {
+        try (JsonParser p = n.traverse(ObjectReadContext.empty())) {
+            assertNotNull(p.nextToken());
+            assertEquals(exp, p.getDoubleValue());
+            assertEquals((float) exp, p.getFloatValue());
+        }
+    }
+
+    // `double` in range, but beyond `float` range
+    @Test
+    public void floatOutOfRangeFromDouble() throws Exception
+    {
+        try (JsonParser p = DoubleNode.valueOf(1e300).traverse(ObjectReadContext.empty())) {
+            assertNotNull(p.nextToken());
+            assertEquals(1e300, p.getDoubleValue());
+            assertEquals(Float.POSITIVE_INFINITY, p.getFloatValue());
+        }
+    }
+
+    // `treeToValue()` must give same result as `readValue()`
+    @Test
+    public void doubleAndFloatOutOfRangeViaTreeToValue() throws Exception
+    {
+        ObjectMapper mapper = jsonMapperBuilder()
+                .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .build();
+        for (String num : List.of("1e309", HUGE_INT)) {
+            String json = """
+                    {"d":%s,"f":%s}
+                    """.formatted(num, num);
+            DoubleFloatBean fromText = mapper.readValue(json, DoubleFloatBean.class);
+            DoubleFloatBean fromTree = mapper.treeToValue(mapper.readTree(json), DoubleFloatBean.class);
+            assertEquals(Double.POSITIVE_INFINITY, fromText.d);
+            assertEquals(fromText.d, fromTree.d);
+            assertEquals(fromText.f, fromTree.f);
         }
     }
 }

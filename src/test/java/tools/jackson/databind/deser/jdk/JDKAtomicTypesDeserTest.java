@@ -15,13 +15,18 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.*;
 import tools.jackson.databind.annotation.JsonDeserialize;
 import tools.jackson.databind.annotation.JsonSerialize;
+import tools.jackson.databind.cfg.CoercionAction;
+import tools.jackson.databind.cfg.CoercionInputShape;
 import tools.jackson.databind.deser.std.StdScalarDeserializer;
+import tools.jackson.databind.module.SimpleModule;
+import tools.jackson.databind.type.LogicalType;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 import static tools.jackson.databind.testutil.DatabindTestUtil.a2q;
 import static tools.jackson.databind.testutil.DatabindTestUtil.jsonMapperBuilder;
 import static tools.jackson.databind.testutil.DatabindTestUtil.newJsonMapper;
+import static tools.jackson.databind.testutil.DatabindTestUtil.q;
 
 public class JDKAtomicTypesDeserTest
 {
@@ -179,41 +184,17 @@ public class JDKAtomicTypesDeserTest
     private final ObjectMapper MAPPER = newJsonMapper();
 
     @Test
-    public void testAtomicBoolean() throws Exception
+    public void atomicScalars() throws Exception
     {
-        AtomicBoolean b = MAPPER.readValue("true", AtomicBoolean.class);
-        assertTrue(b.get());
-    }
+        assertTrue(MAPPER.readValue("true", AtomicBoolean.class).get());
+        assertEquals(13, MAPPER.readValue("13", AtomicInteger.class).get());
+        assertEquals(12345678901L, MAPPER.readValue("12345678901", AtomicLong.class).get());
 
-    @Test
-    public void testAtomicInt() throws Exception
-    {
-        AtomicInteger value = MAPPER.readValue("13", AtomicInteger.class);
-        assertEquals(13, value.get());
-    }
-
-    @Test
-    public void testAtomicLong() throws Exception
-    {
-        AtomicLong value = MAPPER.readValue("12345678901", AtomicLong.class);
-        assertEquals(12345678901L, value.get());
-    }
-
-    // Coerced-from-String / coerced-from-Float paths went through
-    // `_parseLong` + `Long.intValue()`, silently truncating values above
-    // `Integer.MAX_VALUE`.
-    @Test
-    public void testAtomicLongFromStringAboveIntRange() throws Exception
-    {
-        AtomicLong value = MAPPER.readValue("\"9999999999\"", AtomicLong.class);
-        assertEquals(9999999999L, value.get());
-    }
-
-    @Test
-    public void testAtomicLongFromFloatAboveIntRange() throws Exception
-    {
-        AtomicLong value = MAPPER.readValue("12345678901.25", AtomicLong.class);
-        assertEquals(12345678901L, value.get());
+        // Coerced-from-String / coerced-from-Float paths went through
+        // `_parseLong` + `Long.intValue()`, silently truncating values above
+        // `Integer.MAX_VALUE`.
+        assertEquals(9999999999L, MAPPER.readValue("\"9999999999\"", AtomicLong.class).get());
+        assertEquals(12345678901L, MAPPER.readValue("12345678901.25", AtomicLong.class).get());
     }
 
     @Test
@@ -233,7 +214,7 @@ public class JDKAtomicTypesDeserTest
 
     // for [databind#811]
     @Test
-    public void testAbsentExclusion() throws Exception
+    public void absentExclusion() throws Exception
     {
         ObjectMapper mapper = jsonMapperBuilder()
                 .changeDefaultPropertyInclusion(incl -> incl.withValueInclusion(JsonInclude.Include.NON_ABSENT))
@@ -242,50 +223,19 @@ public class JDKAtomicTypesDeserTest
                 mapper.writeValueAsString(new SimpleWrapper(Boolean.TRUE)));
         assertEquals(a2q("{}"),
                 mapper.writeValueAsString(new SimpleWrapper(null)));
-    }
 
-    @Test
-    public void testSerPropInclusionAlways() throws Exception
-    {
-        ObjectMapper mapper = jsonMapperBuilder()
-                .changeDefaultPropertyInclusion(
-                        i -> JsonInclude.Value.construct(JsonInclude.Include.NON_ABSENT, JsonInclude.Include.ALWAYS))
-                .build();
-        assertEquals(a2q("{'value':true}"),
-                mapper.writeValueAsString(new SimpleWrapper(Boolean.TRUE)));
-    }
-
-    @Test
-    public void testSerPropInclusionNonNull() throws Exception
-    {
-        ObjectMapper mapper = jsonMapperBuilder()
-                .changeDefaultPropertyInclusion(
-                        i -> JsonInclude.Value.construct(JsonInclude.Include.NON_ABSENT, JsonInclude.Include.NON_NULL))
-                .build();
-        assertEquals(a2q("{'value':true}"),
-                mapper.writeValueAsString(new SimpleWrapper(Boolean.TRUE)));
-    }
-
-    @Test
-    public void testSerPropInclusionNonAbsent() throws Exception
-    {
-        ObjectMapper mapper = jsonMapperBuilder()
-                .changeDefaultPropertyInclusion(
-                        i -> JsonInclude.Value.construct(JsonInclude.Include.NON_ABSENT, JsonInclude.Include.NON_ABSENT))
-                .build();
-        assertEquals(a2q("{'value':true}"),
-                mapper.writeValueAsString(new SimpleWrapper(Boolean.TRUE)));
-    }
-
-    @Test
-    public void testSerPropInclusionNonEmpty() throws Exception
-    {
-        ObjectMapper mapper = jsonMapperBuilder()
-                .changeDefaultPropertyInclusion(
-                        i -> JsonInclude.Value.construct(JsonInclude.Include.NON_ABSENT, JsonInclude.Include.NON_EMPTY))
-                .build();
-        assertEquals(a2q("{'value':true}"),
-                mapper.writeValueAsString(new SimpleWrapper(Boolean.TRUE)));
+        // and with various content inclusion settings
+        for (JsonInclude.Include contentIncl : new JsonInclude.Include[] {
+                JsonInclude.Include.ALWAYS, JsonInclude.Include.NON_NULL,
+                JsonInclude.Include.NON_ABSENT, JsonInclude.Include.NON_EMPTY
+        }) {
+            mapper = jsonMapperBuilder()
+                    .changeDefaultPropertyInclusion(
+                            i -> JsonInclude.Value.construct(JsonInclude.Include.NON_ABSENT, contentIncl))
+                    .build();
+            assertEquals(a2q("{'value':true}"),
+                    mapper.writeValueAsString(new SimpleWrapper(Boolean.TRUE)), contentIncl.name());
+        }
     }
 
     // [databind#340]
@@ -514,5 +464,67 @@ public class JDKAtomicTypesDeserTest
         assertEquals(2, bean.values.size());
         assertEquals(0, bean.values.get(0).get());
         assertNotSame(bean.values.get(0), bean.values.get(1));
+    }
+
+    // Value deserializer that keeps the default "don't know" (null) answer of supportsUpdate()
+    static class NoOpinionStringDeserializer extends StringDeserializer {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public Boolean supportsUpdate(DeserializationConfig config) {
+            return null;
+        }
+    }
+
+    @Test
+    public void testUpdateWithValueDeserializerWithoutUpdateOpinion() throws Exception
+    {
+        ObjectMapper mapper = jsonMapperBuilder()
+                .addModule(new SimpleModule().addDeserializer(String.class, new NoOpinionStringDeserializer()))
+                .build();
+        AtomicReference<String> ref = new AtomicReference<>("a");
+        AtomicReference<String> result = mapper.readerForUpdating(ref).readValue(q("b"));
+        assertSame(ref, result);
+        assertEquals("b", result.get());
+    }
+
+    // Unwrapping of single-element Arrays used to fail with `ClassCastException`
+    // (result of `deserialize()` was cast to `Long`/`Integer`/`Boolean`)
+    @Test
+    public void testAtomicScalarsFromSingleElementArray() throws Exception
+    {
+        ObjectMapper mapper = jsonMapperBuilder()
+                .enable(DeserializationFeature.UNWRAP_SINGLE_VALUE_ARRAYS)
+                .build();
+        assertEquals(42L, mapper.readValue("[42]", AtomicLong.class).get());
+        assertEquals(42, mapper.readValue("[42]", AtomicInteger.class).get());
+        assertTrue(mapper.readValue("[true]", AtomicBoolean.class).get());
+        assertNull(mapper.readValue("[null]", AtomicLong.class));
+        // and nested Arrays still not accepted
+        assertThrows(DatabindException.class, () -> mapper.readValue("[[42]]", AtomicLong.class));
+
+        // without unwrapping, still fail (but not with `ClassCastException`)
+        assertThrows(DatabindException.class, () -> MAPPER.readValue("[42]", AtomicLong.class));
+        assertThrows(DatabindException.class, () -> MAPPER.readValue("[42]", AtomicInteger.class));
+        assertThrows(DatabindException.class, () -> MAPPER.readValue("[true]", AtomicBoolean.class));
+    }
+
+    // "AsEmpty" coercion used to fail with `ClassCastException`: "empty value" of
+    // Atomic deserializers was cast to `Long`/`Integer`
+    @Test
+    public void testAtomicIntegralsWithAsEmptyCoercion() throws Exception
+    {
+        ObjectMapper mapper = jsonMapperBuilder()
+                .withCoercionConfig(LogicalType.Integer, cfg -> cfg
+                        .setCoercion(CoercionInputShape.Float, CoercionAction.AsEmpty)
+                        .setCoercion(CoercionInputShape.EmptyString, CoercionAction.AsEmpty)
+                        .setCoercion(CoercionInputShape.EmptyArray, CoercionAction.AsEmpty))
+                .build();
+        assertEquals(0L, mapper.readValue("1.5", AtomicLong.class).get());
+        assertEquals(0, mapper.readValue("1.5", AtomicInteger.class).get());
+        assertEquals(0L, mapper.readValue(q(""), AtomicLong.class).get());
+        assertEquals(0, mapper.readValue(q(""), AtomicInteger.class).get());
+        assertEquals(0L, mapper.readValue("[]", AtomicLong.class).get());
+        assertEquals(0, mapper.readValue("[]", AtomicInteger.class).get());
     }
 }
