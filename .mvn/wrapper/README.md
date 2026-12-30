@@ -11,3 +11,14 @@ The test copies the wrapper into a temporary directory, creates a local cache wi
 stand-in Maven executable, and checks argument forwarding. It covers LF, CRLF, a final
 line without a newline, repeated keys and missing or empty URLs. The wrapper runs with
 only local tools on its search path and a file URL. It never needs a Maven download.
+
+## Spaces around the equals sign
+
+The Unix wrapper also accepts spaces and tabs before a key and on either side
+of `=`, so `distributionUrl = file:///build/apache-maven-3.9.9-bin.zip` works. A space inside a key
+still makes it a different name. The tests above exercise these cases with
+both line endings and a final line without a newline.
+
+This follows the key formatting change in
+[Apache Maven Wrapper #417](https://github.com/apache/maven-wrapper/pull/417).
+The wrapper keeps its existing version and handling of escapes and duplicate keys.

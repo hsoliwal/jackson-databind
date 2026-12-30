@@ -56,4 +56,12 @@ for invalid in 'wrapperVersion=3.3.4' "distributionUrl=$url\ndistributionUrl=" '
   fi
   grep -q 'cannot read distributionUrl property' "$dir/err"
 done
-echo 'PASS 7 wrapper property cases'
+# Editors may pad keys or insert blanks around the equals sign.
+for ending in '\n' '\r\n' ''; do
+  printf '\tdistributionUrl \t=\t %s%b' "$url" "$ending" > "$props"
+  [ "$(wrapper)" = cached ] || exit 1
+done
+# A blank inside the name must not turn an unrelated property into an override.
+printf 'distributionUrl=%s\ndistribution Url=other\n' "$url" > "$props"
+[ "$(wrapper)" = cached ] || exit 1
+echo 'PASS 11 wrapper property cases'

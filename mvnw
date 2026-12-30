@@ -110,6 +110,9 @@ scriptName="$(basename "$0")"
 
 # parse distributionUrl and optional distributionSha256Sum, requires .mvn/wrapper/maven-wrapper.properties
 while IFS="=" read -r key value || [ -n "${key-}${value-}" ]; do
+  # Accept padding around '=' without joining distinct words in a key.
+  key=${key#"${key%%[![:blank:]]*}"}
+  key=${key%"${key##*[![:blank:]]}"}
   case "${key-}" in
   distributionUrl) distributionUrl=$(trim "${value-}") ;;
   distributionSha256Sum) distributionSha256Sum=$(trim "${value-}") ;;
