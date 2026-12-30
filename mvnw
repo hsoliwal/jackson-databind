@@ -97,6 +97,24 @@ die() {
   exit 1
 }
 
+# Decode punctuation escaped by java.util.Properties.store in a URL value.
+# Consume each escape once so a literal backslash cannot start another escape.
+unescape_url() {
+  rest=$1
+  while [ "${rest#*\\}" != "$rest" ]; do
+    printf '%s' "${rest%%\\*}"
+    rest=${rest#*\\}
+    case "$rest" in
+    ':'*|'='*|'!'*|'#'*|'\'*)
+      printf '%s' "${rest%"${rest#?}"}"
+      rest=${rest#?}
+      ;;
+    *) printf '%s' '\' ;;
+    esac
+  done
+  printf '%s' "$rest"
+}
+
 trim() {
   # MWRAPPER-139:
   #   Trims trailing and leading whitespace, carriage returns, tabs, and linefeeds.
@@ -114,7 +132,10 @@ while IFS="=" read -r key value || [ -n "${key-}${value-}" ]; do
   key=${key#"${key%%[![:blank:]]*}"}
   key=${key%"${key##*[![:blank:]]}"}
   case "${key-}" in
-  distributionUrl) distributionUrl=$(trim "${value-}") ;;
+  distributionUrl)
+    distributionUrl=$(trim "${value-}")
+    distributionUrl=$(unescape_url "$distributionUrl")
+    ;;
   distributionSha256Sum) distributionSha256Sum=$(trim "${value-}") ;;
   esac
 done <"$scriptDir/.mvn/wrapper/maven-wrapper.properties"

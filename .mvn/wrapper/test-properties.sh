@@ -64,4 +64,12 @@ done
 # A blank inside the name must not turn an unrelated property into an override.
 printf 'distributionUrl=%s\ndistribution Url=other\n' "$url" > "$props"
 [ "$(wrapper)" = cached ] || exit 1
-echo 'PASS 11 wrapper property cases'
+# Properties.store quotes punctuation in URL values, including the scheme colon.
+for ending in '\n' '\r\n' ''; do
+  printf '%s%b' 'distributionUrl=file\:///offline/apache-maven-3.9.9-bin.zip' "$ending" > "$props"
+  if [ "$(wrapper)" != cached ]; then
+    echo 'FAIL stored distribution URL' >&2
+    exit 1
+  fi
+done
+echo 'PASS 14 wrapper property cases'
