@@ -73,6 +73,16 @@ public class ExternalTypeHandler
     }
 
     /**
+     * Accessor for checking whether property with given name is handled by this handler:
+     * either as value with external type id, or as the type id itself.
+     *
+     * @since 3.4
+     */
+    public boolean handlesProperty(String propName) {
+        return _nameToPropertyIndex.containsKey(propName);
+    }
+
+    /**
      * Method called to see if given property/value pair is an external type
      * id; and if so handle it. This is <b>only</b> to be called in case
      * containing POJO has similarly named property as the external type id AND
@@ -413,7 +423,10 @@ public class ExternalTypeHandler
     private static TokenBuffer _bufferValueWithPinnedContext(DeserializationContext ctxt, JsonParser p)
         throws JacksonException
     {
-        TokenBuffer tokens = ctxt.bufferAsCopyOfValue(p);
+        // [databind#6482]: transient buffer (only used until bean is complete),
+        // so use `bufferForInputBuffering()` to allow references to source buffers
+        TokenBuffer tokens = ctxt.bufferForInputBuffering(p);
+        tokens.copyCurrentStructure(p);
         tokens.overrideParentContext(
                 TokenBufferReadContext.createRootContext(p.streamReadContext()));
         return tokens;

@@ -136,7 +136,7 @@ public class JsonNodeIntValueTest
     // // // intValue() + non-Numeric types
 
     @Test
-    public void intValueFromNonNumberScalarFail()
+    public void intValueFromNonNumberFail()
     {
         _assertIntValueFailForNonNumber(NODES.booleanNode(true));
         _assertIntValueFailForNonNumber(NODES.binaryNode(new byte[3]));
@@ -144,18 +144,12 @@ public class JsonNodeIntValueTest
         _assertIntValueFailForNonNumber(NODES.rawValueNode(new RawValue("abc")));
         _assertIntValueFailForNonNumber(NODES.pojoNode(Boolean.TRUE));
         _assertIntValueFailForNonNumber(NODES.pojoNode(456));
-    }
 
-    @Test
-    public void intValueFromStructuralFail()
-    {
+        // Structural types
         _assertIntValueFailForNonNumber(NODES.arrayNode(3));
         _assertIntValueFailForNonNumber(NODES.objectNode());
-    }
 
-    @Test
-    public void intValueFromMiscOtherFail()
-    {
+        // Misc other (null, missing)
         _assertIntValueFailForNonNumber(NODES.nullNode());
         _assertIntValueFailForNonNumber(NODES.missingNode());
     }
@@ -270,10 +264,29 @@ public class JsonNodeIntValueTest
         _assertAsIntFailForNaN(NODES.numberNode(Double.POSITIVE_INFINITY));
     }
     
+    // [databind#6730]: `POJONode` must check range before truncating fraction,
+    // as `DoubleNode` and `DecimalNode` do
+    @Test
+    public void asIntFromPojoFPFailRange()
+    {
+        _assertAsIntFailForValueRange(NODES.pojoNode(2147483647.5));
+        _assertAsIntFailForValueRange(NODES.pojoNode(-2147483648.5));
+        _assertAsIntFailForValueRange(NODES.pojoNode(new BigDecimal("2147483647.5")));
+        _assertAsIntFailForValueRange(NODES.pojoNode(new BigDecimal("-2147483648.5")));
+    }
+
+    // Within range, fraction is still truncated
+    @Test
+    public void asIntFromPojoFPWithFraction()
+    {
+        _assertAsInt(2147483646, NODES.pojoNode(new BigDecimal("2147483646.75")));
+        _assertAsInt(Integer.MIN_VALUE, NODES.pojoNode((double) Integer.MIN_VALUE));
+    }
+
     // non-Numeric types
 
     @Test
-    public void asIntFromNonNumberScalar()
+    public void asIntFromNonNumber()
     {
         // Some fail:
         _assertAsIntFailForNonNumber(NODES.booleanNode(true));
@@ -288,18 +301,12 @@ public class JsonNodeIntValueTest
         _assertAsInt(123, NODES.stringNode("123"));
         _assertAsInt(456, NODES.pojoNode(456L));
         _assertAsInt(789, NODES.pojoNode(BigInteger.valueOf(789)));
-    }
 
-    @Test
-    public void asIntFromStructuralFail()
-    {
+        // Structural types
         _assertAsIntFailForNonNumber(NODES.arrayNode(3));
         _assertAsIntFailForNonNumber(NODES.objectNode());
-    }
 
-    @Test
-    public void asIntFromMiscOther()
-    {
+        // Misc other (null, missing)
         // NullNode -> 0
         assertEquals(0, NODES.nullNode().asInt());
 
@@ -312,6 +319,7 @@ public class JsonNodeIntValueTest
         assertEquals(999_999, NODES.missingNode().asInt(999_999));
         assertFalse(NODES.missingNode().asIntOpt().isPresent());
     }
+
     
     // // // Shared helper methods: intValue()
 

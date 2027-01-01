@@ -20,6 +20,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.util.ClassUtil;
 import tools.jackson.databind.util.IgnorePropertiesUtil;
+import tools.jackson.databind.util.NameTransformer;
+import tools.jackson.databind.util.ViewMatcher;
 
 /**
  * Class that represents a "wildcard" set method which can be used
@@ -72,6 +74,14 @@ public abstract class SettableAnyProperty
     protected final boolean _failOnNulls;
 
     /**
+     * Matcher for views (if any) this "any" property is visible in;
+     * {@code null} if no explicit views specified.
+     *
+     * @since 3.4
+     */
+    protected ViewMatcher _viewMatcher;
+
+    /**
      * Property-level {@code @JsonIgnoreProperties} / {@code @JsonIncludeProperties}
      * rules declared on the any-setter itself, to apply to the JSON property names it
      * accepts; {@code null} when no rules apply. A {@code Map}-valued regular property
@@ -83,6 +93,14 @@ public abstract class SettableAnyProperty
      * @since 3.4
      */
     protected final IgnorePropertiesUtil.Checker _inclusionChecker;
+
+    /**
+     * Transformer enclosing bean is unwrapped with, if any: only names it could have
+     * produced are accepted, and its prefix/suffix is removed from them.
+     *
+     * @since 3.4
+     */
+    protected NameTransformer _nameTransformer = NameTransformer.NOP;
 
     /*
     /**********************************************************************
@@ -138,6 +156,8 @@ public abstract class SettableAnyProperty
         _skipNulls = NullsConstantProvider.isSkipper(nullProvider);
         _failOnNulls = (nullProvider instanceof NullsFailProvider);
         _inclusionChecker = inclusionChecker;
+        _viewMatcher = src._viewMatcher;
+        _nameTransformer = src._nameTransformer;
     }
 
     public static SettableAnyProperty constructForMethod(DeserializationContext ctxt,
@@ -145,8 +165,8 @@ public abstract class SettableAnyProperty
             AnnotatedMember field, JavaType valueType,
             KeyDeserializer keyDeser,
             ValueDeserializer<Object> valueDeser, TypeDeserializer typeDeser) {
-        return new MethodAnyProperty(property, field, valueType,
-                keyDeser, valueDeser, typeDeser);
+        return _withViews(ctxt, field, new MethodAnyProperty(property, field, valueType,
+                keyDeser, valueDeser, typeDeser));
     }
 
     public static SettableAnyProperty constructForMapField(DeserializationContext ctxt,
@@ -163,17 +183,17 @@ public abstract class SettableAnyProperty
             mapType = LinkedHashMap.class;
         }
         ValueInstantiator vi = JDKValueInstantiators.findStdValueInstantiator(ctxt.getConfig(), mapType);
-        return new MapFieldAnyProperty(property, field, valueType,
+        return _withViews(ctxt, field, new MapFieldAnyProperty(property, field, valueType,
                 keyDeser, valueDeser, typeDeser,
-                vi);
+                vi));
     }
 
     public static SettableAnyProperty constructForJsonNodeField(DeserializationContext ctxt,
             BeanProperty property,
             AnnotatedMember field, JavaType valueType, ValueDeserializer<Object> valueDeser) {
-        return new JsonNodeFieldAnyProperty(property, field, valueType,
+        return _withViews(ctxt, field, new JsonNodeFieldAnyProperty(property, field, valueType,
                 valueDeser,
-                ctxt.getNodeFactory());
+                ctxt.getNodeFactory()));
     }
 
     /**
@@ -191,13 +211,31 @@ public abstract class SettableAnyProperty
             mapType = LinkedHashMap.class;
         }
         ValueInstantiator vi = JDKValueInstantiators.findStdValueInstantiator(ctxt.getConfig(), mapType);
-        return new MapParameterAnyProperty(property, field, valueType, keyDeser, valueDeser, typeDeser, vi, parameterIndex);
+        return _withViews(ctxt, field, new MapParameterAnyProperty(property, field, valueType,
+                keyDeser, valueDeser, typeDeser, vi, parameterIndex));
     }
 
     public static SettableAnyProperty constructForJsonNodeParameter(DeserializationContext ctxt, BeanProperty prop,
             AnnotatedMember mutator, JavaType valueType, ValueDeserializer<Object> valueDeser, int parameterIndex
     ) {
-        return new JsonNodeParameterAnyProperty(prop, mutator, valueType, valueDeser, ctxt.getNodeFactory(), parameterIndex);
+        return _withViews(ctxt, mutator, new JsonNodeParameterAnyProperty(prop, mutator, valueType,
+                valueDeser, ctxt.getNodeFactory(), parameterIndex));
+    }
+
+    /**
+     * Helper method called by factory methods to assign views (if any) the newly
+     * constructed any-setter is to be visible in. Only explicit {@code @JsonView}
+     * on the any-setter accessor is considered (not class-level default views)
+     * to retain behavior for un-annotated any-setters.
+     */
+    private static SettableAnyProperty _withViews(DeserializationContext ctxt,
+            AnnotatedMember mutator, SettableAnyProperty anySetter)
+    {
+        Class<?>[] views = ctxt.getAnnotationIntrospector().findViews(ctxt.getConfig(), mutator);
+        if (views != null) {
+            anySetter._viewMatcher = ViewMatcher.construct(views);
+        }
+        return anySetter;
     }
 
 
@@ -230,6 +268,21 @@ public abstract class SettableAnyProperty
      */
     protected SettableAnyProperty withInclusionChecker(IgnorePropertiesUtil.Checker inclusionChecker) {
         return this;
+    }
+
+    /**
+     * Fluent factory for creating instance to use when enclosing bean is unwrapped
+     * with given transformer. Has no effect on custom sub-classes that do not
+     * override {@link #withInclusionChecker}.
+     *
+     * @since 3.4
+     */
+    public SettableAnyProperty unwrapped(NameTransformer transformer) {
+        SettableAnyProperty copy = withInclusionChecker(_inclusionChecker);
+        if (copy != this) {
+            copy._nameTransformer = NameTransformer.chainedTransformer(transformer, _nameTransformer);
+        }
+        return copy;
     }
 
     public void fixAccess(DeserializationConfig config) {
@@ -287,25 +340,54 @@ public abstract class SettableAnyProperty
     }
 
     /**
-     * Method called before deserializing value of property {@code propName} to check
-     * whether the value is to be skipped instead of being passed in: either because
-     * the name is excluded by {@code @JsonIgnoreProperties} / {@code @JsonIncludeProperties}
-     * declared on the any-setter, in which case the value is skipped here, or because
-     * it is an explicit {@code null} to skip (see {@link #skipOrFailOnNull}).
+     * @since 3.4
+     */
+    public boolean visibleInView(Class<?> activeView) {
+        return (_viewMatcher == null) || _viewMatcher.isVisibleForView(activeView);
+    }
+
+    /**
+     * @since 3.4
+     */
+    public boolean hasViews() { return _viewMatcher != null; }
+
+    /**
+     * Accessor for name to pass to any-setter for given property: differs from
+     * {@code propName} only if enclosing bean is unwrapped with prefix and/or suffix.
      *
-     * @return {@code true} if the value is to be skipped (and has been consumed);
-     *    {@code false} if it is to be deserialized and passed in
+     * @return Name without prefix/suffix; {@code null} if {@code propName} does not have
+     *    them, and is therefore not a property of the enclosing bean
      *
      * @since 3.4
      */
-    public boolean skipValue(JsonParser p, DeserializationContext ctxt, String propName)
+    public String nameToSet(String propName) {
+        return _nameTransformer.reverse(propName);
+    }
+
+    /**
+     * Method called before deserializing value of property {@code propName} to find
+     * name to pass to any-setter (see {@link #nameToSet}), or to skip the value
+     * instead of passing it in: either because
+     * the name does not belong to the enclosing bean or
+     * is excluded by {@code @JsonIgnoreProperties} / {@code @JsonIncludeProperties}
+     * declared on the any-setter, in which case the value is skipped here, or because
+     * it is an explicit {@code null} to skip (see {@link #skipOrFailOnNull}).
+     *
+     * @return Name to pass to any-setter along with deserialized value; {@code null}
+     *    if the value is to be skipped (and has been consumed)
+     *
+     * @since 3.4
+     */
+    public String nameToSetOrSkip(JsonParser p, DeserializationContext ctxt, String propName)
         throws JacksonException
     {
-        if ((_inclusionChecker != null) && _inclusionChecker.shouldIgnore(propName)) {
+        final String name = nameToSet(propName);
+        if ((name == null)
+                || ((_inclusionChecker != null) && _inclusionChecker.shouldIgnore(name))) {
             p.skipChildren();
-            return true;
+            return null;
         }
-        return skipOrFailOnNull(p, ctxt, propName);
+        return skipOrFailOnNull(p, ctxt, propName) ? null : name;
     }
 
     /**
@@ -354,7 +436,8 @@ public abstract class SettableAnyProperty
         throws JacksonException
     {
         try {
-            if (skipValue(p, ctxt, propName)) {
+            propName = nameToSetOrSkip(p, ctxt, propName);
+            if (propName == null) {
                 return;
             }
             Object key = (_keyDeserializer == null) ? propName
@@ -639,7 +722,8 @@ public abstract class SettableAnyProperty
                 Object instance, String propName)
             throws JacksonException
         {
-            if (skipValue(p, ctxt, propName)) {
+            propName = nameToSetOrSkip(p, ctxt, propName);
+            if (propName == null) {
                 return;
             }
             setProperty(instance, propName, (JsonNode) deserialize(p, ctxt));
