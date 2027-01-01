@@ -502,6 +502,37 @@ public abstract class ValueDeserializer<T>
         return false;
     }
 
+    /**
+     * Method called on "unwrapped" deserializer for which {@link #hasAnySetter()} returns
+     * {@code true}, to check whether property with given name is to be passed to it:
+     * if not, it is handled by the enclosing bean instead (passed to its "any-setter"
+     * if it has one, handled as unknown property if not).
+     *<p>
+     * Default implementation returns {@code true}.
+     *
+     * @since 3.4
+     */
+    public boolean acceptsUnwrappedProperty(String propName) {
+        return true;
+    }
+
+    /**
+     * Method to collect names of properties (including nested unwrapped properties)
+     * that deserializer matches case-insensitively (see
+     * {@link MapperFeature#ACCEPT_CASE_INSENSITIVE_PROPERTIES}), if any: names are
+     * added lower-cased, same as deserializer lower-cases names to match.
+     * Needed to match names of "unwrapped" properties (see
+     * {@link com.fasterxml.jackson.annotation.JsonUnwrapped}) the same way as the
+     * deserializer itself does.
+     *<p>
+     * Default implementation adds nothing (no case-insensitive matching).
+     *
+     * @param names (not null) Set to add lower-cased property names to
+     *
+     * @since 3.4
+     */
+    public void collectCaseInsensitivePropertyNamesTo(Set<String> names) { }
+
     /*
     /**********************************************************************
     /* Helper classes

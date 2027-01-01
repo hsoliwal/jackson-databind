@@ -206,9 +206,7 @@ public abstract class PrimitiveArrayDeserializers<T>
     @SuppressWarnings("unchecked")
     protected T handleNonArray(JsonParser p, DeserializationContext ctxt) throws JacksonException
     {
-        final boolean canWrap = (_unwrapSingle == Boolean.TRUE) ||
-                ((_unwrapSingle == null) &&
-                        ctxt.isEnabled(DeserializationFeature.ACCEPT_SINGLE_VALUE_AS_ARRAY));
+        final boolean canWrap = _canWrapSingle(ctxt, _unwrapSingle);
         // 12-Mar-2025, tatu: as per [databind#4650] things get bit tricky with
         //   single-element wrapping of a String value
         // Let's still call _deserializeFromString() for empty strings no matter what,
@@ -313,7 +311,7 @@ public abstract class PrimitiveArrayDeserializers<T>
                 }
                 // 04-Feb-2011, tatu: byte[] can be converted; assuming base64 is wanted
                 if (ob instanceof byte[] byteArray) {
-                    return Base64Variants.getDefaultVariant().encode(byteArray, false).toCharArray();
+                    return ctxt.getBase64Variant().encode(byteArray, false).toCharArray();
                 }
                 // not recognized, just fall through
             }

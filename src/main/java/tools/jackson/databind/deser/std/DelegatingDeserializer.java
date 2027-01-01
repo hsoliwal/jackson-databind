@@ -189,4 +189,14 @@ public abstract class DelegatingDeserializer
     public boolean hasAnySetter() {
     	return _delegatee.hasAnySetter();
     }
+
+    @Override // @since 3.4
+    public boolean acceptsUnwrappedProperty(String propName) {
+        return _delegatee.acceptsUnwrappedProperty(propName);
+    }
+
+    @Override // @since 3.4
+    public void collectCaseInsensitivePropertyNamesTo(Set<String> names) {
+        _delegatee.collectCaseInsensitivePropertyNamesTo(names);
+    }
 }

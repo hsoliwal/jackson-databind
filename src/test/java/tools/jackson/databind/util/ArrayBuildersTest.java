@@ -84,20 +84,16 @@ public class ArrayBuildersTest extends DatabindTestUtil
         assertFalse(comp.equals(new int[] { 3, 4 }));
         assertFalse(comp.equals(new int[] { 3, 5, 4 }));
         assertFalse(comp.equals(new int[] { 3, 4, 5, 6 }));
-    }
 
-    // [databind#6295]
-    @Test
-    public void testArrayComparatorWithNulls()
-    {
-        Object comp = ArrayBuilders.getArrayComparator(new String[] { null });
-        assertTrue(comp.equals(new String[] { null }));
-        assertFalse(comp.equals(new String[] { "x" }));
+        // [databind#6295]
+        Object comp2 = ArrayBuilders.getArrayComparator(new String[] { null });
+        assertTrue(comp2.equals(new String[] { null }));
+        assertFalse(comp2.equals(new String[] { "x" }));
 
-        comp = ArrayBuilders.getArrayComparator(new String[] { "a", null });
-        assertTrue(comp.equals(new String[] { "a", null }));
-        assertFalse(comp.equals(new String[] { "a", "x" }));
-        assertFalse(comp.equals(new String[] { null, null }));
+        comp2 = ArrayBuilders.getArrayComparator(new String[] { "a", null });
+        assertTrue(comp2.equals(new String[] { "a", null }));
+        assertFalse(comp2.equals(new String[] { "a", "x" }));
+        assertFalse(comp2.equals(new String[] { null, null }));
     }
 
     @Test
@@ -106,5 +102,20 @@ public class ArrayBuildersTest extends DatabindTestUtil
         HashSet<String> set = ArrayBuilders.arrayToSet(new String[] { "foo", "bar" });
         assertEquals(2, set.size());
         assertEquals(new HashSet<String>(Arrays.asList("bar", "foo")), set);
+    }
+
+    @Test
+    public void testAppendToListNoDup()
+    {
+        final String[] abc = { "a", "b", "c" };
+        assertArrayEquals(new String[] { "a", "b", "c", "d" },
+                ArrayBuilders.appendToListNoDup(abc, "d"));
+        // existing element moves to the end, others keep their order
+        assertArrayEquals(new String[] { "b", "c", "a" },
+                ArrayBuilders.appendToListNoDup(abc, "a"));
+        assertArrayEquals(new String[] { "a", "c", "b" },
+                ArrayBuilders.appendToListNoDup(abc, "b"));
+        assertSame(abc, ArrayBuilders.appendToListNoDup(abc, "c"));
+        assertArrayEquals(new String[] { "a", "b", "c" }, abc);
     }
 }

@@ -251,10 +251,30 @@ public class JsonNodeShortValueTest
         _assertAsShortFailForNaN(NODES.numberNode(Double.POSITIVE_INFINITY));
     }
 
+    // [databind#6730]: `POJONode` must check range before truncating fraction,
+    // as `DoubleNode` and `DecimalNode` do
+    @Test
+    public void asShortFromPojoFPFailRange()
+    {
+        _assertAsShortFailForValueRange(NODES.pojoNode(32767.5));
+        _assertAsShortFailForValueRange(NODES.pojoNode(-32768.5));
+        _assertAsShortFailForValueRange(NODES.pojoNode(32767.5f));
+        _assertAsShortFailForValueRange(NODES.pojoNode(new BigDecimal("32767.5")));
+        _assertAsShortFailForValueRange(NODES.pojoNode(new BigDecimal("-32768.25")));
+    }
+
+    // Within range, fraction is still truncated
+    @Test
+    public void asShortFromPojoFPWithFraction()
+    {
+        _assertAsShort((short) 32766, NODES.pojoNode(32766.9));
+        _assertAsShort((short) -32767, NODES.pojoNode(-32767.9));
+    }
+
     // non-Numeric types
 
     @Test
-    public void asShortFromNonNumberScalar()
+    public void asShortFromNonNumber()
     {
         // Some fail:
         _assertAsShortFailForNonNumber(NODES.booleanNode(true));
@@ -269,18 +289,12 @@ public class JsonNodeShortValueTest
         _assertAsShort((short) 123, NODES.stringNode("123"));
         _assertAsShort((short) 456, NODES.pojoNode(456));
         _assertAsShort((short) 789, NODES.pojoNode(BigInteger.valueOf(789)));
-    }
 
-    @Test
-    public void asIntFromStructuralFail()
-    {
+        // Structural types
         _assertAsShortFailForNonNumber(NODES.arrayNode(3));
         _assertAsShortFailForNonNumber(NODES.objectNode());
-    }
 
-    @Test
-    public void asIntFromMiscOther()
-    {
+        // Misc other (null, missing)
         // NullNode -> 0
         assertEquals((short) 0, NODES.nullNode().asShort());
 

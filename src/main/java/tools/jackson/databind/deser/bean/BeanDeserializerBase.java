@@ -123,6 +123,15 @@ public abstract class BeanDeserializerBase
     protected final BeanPropertyMap _beanProperties;
 
     /**
+     * Checker used for matching names from input against names to ignore (or
+     * include) when property names are matched case-insensitively;
+     * {@code null} if not, or if there are no names to check against.
+     *
+     * @since 3.4
+     */
+    protected final IgnorePropertiesUtil.Checker _caseInsensitiveIgnoreChecker;
+
+    /**
      * List of {@link ValueInjector}s, if any injectable values are
      * expected by the bean; otherwise null.
      * This includes injectors used for injecting values via setters
@@ -269,6 +278,7 @@ public abstract class BeanDeserializerBase
         _ignorableProps = ignorableProps;
         _ignoreAllUnknown = ignoreAllUnknown;
         _includableProps = includableProps;
+        _caseInsensitiveIgnoreChecker = _constructCaseInsensitiveIgnoreChecker();
 
         _anySetter = builder.getAnySetter();
         List<ValueInjector> injectables = builder.getInjectables();
@@ -323,6 +333,7 @@ public abstract class BeanDeserializerBase
         _ignorableProps = src._ignorableProps;
         _ignoreAllUnknown = ignoreAllUnknown;
         _includableProps = src._includableProps;
+        _caseInsensitiveIgnoreChecker = _constructCaseInsensitiveIgnoreChecker();
         _anySetter = src._anySetter;
         _injectables = src._injectables;
         _objectIdReader = src._objectIdReader;
@@ -337,13 +348,24 @@ public abstract class BeanDeserializerBase
         _externalTypeIdHandler = src._externalTypeIdHandler;
     }
 
-    /**
-     * Constructor used in cases where unwrapping-with-name-change has been
-     * invoked and lookup indices need to be updated.
-     */
     protected BeanDeserializerBase(BeanDeserializerBase src,
             UnwrappedPropertyHandler unwrapHandler, PropertyBasedCreator propertyBasedCreator,
            BeanPropertyMap renamedProperties, boolean ignoreAllUnknown)
+    {
+        this(src, unwrapHandler, propertyBasedCreator, renamedProperties, ignoreAllUnknown,
+                NameTransformer.NOP);
+    }
+
+    /**
+     * Constructor used in cases where unwrapping-with-name-change has been
+     * invoked and lookup indices need to be updated.
+     *
+     * @since 3.4
+     */
+    protected BeanDeserializerBase(BeanDeserializerBase src,
+            UnwrappedPropertyHandler unwrapHandler, PropertyBasedCreator propertyBasedCreator,
+            BeanPropertyMap renamedProperties, boolean ignoreAllUnknown,
+            NameTransformer transformer)
     {
         super(src._beanType);
 
@@ -354,10 +376,18 @@ public abstract class BeanDeserializerBase
         _arrayDelegateDeserializer = src._arrayDelegateDeserializer;
 
         _backRefs = src._backRefs;
-        _ignorableProps = src._ignorableProps;
         _ignoreAllUnknown = ignoreAllUnknown;
-        _includableProps = src._includableProps;
-        _anySetter = src._anySetter;
+        // [databind#6689]: any-setter must only get names with prefix/suffix (removed);
+        // and names to ignore/include, checked before calling it, must match
+        if ((src._anySetter == null) || (transformer == NameTransformer.NOP)) {
+            _anySetter = src._anySetter;
+            _ignorableProps = src._ignorableProps;
+            _includableProps = src._includableProps;
+        } else {
+            _anySetter = src._anySetter.unwrapped(transformer);
+            _ignorableProps = _transformNames(src._ignorableProps, transformer);
+            _includableProps = _transformNames(src._includableProps, transformer);
+        }
         _injectables = src._injectables;
         _objectIdReader = src._objectIdReader;
 
@@ -366,6 +396,7 @@ public abstract class BeanDeserializerBase
         _unwrappedPropertyHandler = unwrapHandler;
         _propertyBasedCreator = propertyBasedCreator;
         _beanProperties = renamedProperties;
+        _caseInsensitiveIgnoreChecker = _constructCaseInsensitiveIgnoreChecker();
 
         _needViewProcesing = src._needViewProcesing;
         _serializationShape = src._serializationShape;
@@ -416,6 +447,7 @@ public abstract class BeanDeserializerBase
             _vanillaProcessing = false;
         }
 
+        _caseInsensitiveIgnoreChecker = _constructCaseInsensitiveIgnoreChecker();
         _externalTypeIdHandler = src._externalTypeIdHandler;
     }
 
@@ -453,6 +485,7 @@ public abstract class BeanDeserializerBase
         // 01-May-2016, tatu: [databind#1217]: Remove properties from mapping,
         //    to avoid them being deserialized
         _beanProperties = src._beanProperties.withoutProperties(ignorableProps, includableProps);
+        _caseInsensitiveIgnoreChecker = _constructCaseInsensitiveIgnoreChecker();
 
         _externalTypeIdHandler = src._externalTypeIdHandler;
     }
@@ -472,6 +505,7 @@ public abstract class BeanDeserializerBase
         _ignorableProps = src._ignorableProps;
         _ignoreAllUnknown = src._ignoreAllUnknown;
         _includableProps = src._includableProps;
+        _caseInsensitiveIgnoreChecker = _constructCaseInsensitiveIgnoreChecker();
         _anySetter = src._anySetter;
         _injectables = src._injectables;
         _objectIdReader = src._objectIdReader;
@@ -709,7 +743,7 @@ public abstract class BeanDeserializerBase
         if (unwrapped != null) { // we consider this non-standard, to offline handling
             _nonStandardCreation = true;
             // [databind#650]: Initialize unwrapped property names for hasUnwrappedProperty()
-            _unwrappedPropertyHandler = unwrapped.initializeUnwrappedPropertyNames();
+            _unwrappedPropertyHandler = unwrapped.initializeUnwrappedPropertyNames(ctxt);
         } else {
             _unwrappedPropertyHandler = null;
         }
@@ -1351,6 +1385,49 @@ ClassUtil.getTypeDescription(ct));
         return _anySetter != null;
     }
 
+    @Override // @since 3.4
+    public boolean acceptsUnwrappedProperty(String propName) {
+        return ((_anySetter != null) && (_anySetter.nameToSet(propName) != null))
+                // Aliases do not get prefix/suffix
+                || (_beanProperties.getNameMatcher().matchName(propName) >= 0)
+                // Nor do properties with external type id, or the type ids
+                || ((_externalTypeIdHandler != null)
+                        && _externalTypeIdHandler.handlesProperty(propName))
+                || ((_unwrappedPropertyHandler != null)
+                        && _unwrappedPropertyHandler.hasUnwrappedProperty(propName));
+    }
+
+    private static Set<String> _transformNames(Set<String> names, NameTransformer transformer) {
+        if (names == null) {
+            return null;
+        }
+        Set<String> result = new HashSet<>();
+        for (String name : names) {
+            result.add(transformer.transform(name));
+        }
+        return result;
+    }
+
+    @Override // @since 3.4
+    public void collectCaseInsensitivePropertyNamesTo(Set<String> names) {
+        // Same names as with `collectAllPropertyNamesTo()`, but only ones that are
+        // matched case-insensitively
+        if (_beanProperties.isCaseInsensitive()) {
+            final Locale locale = _beanProperties.getLocale();
+            Set<String> ownNames = new HashSet<>();
+            for (SettableBeanProperty prop : _beanProperties) {
+                ownNames.add(prop.getName());
+            }
+            _beanProperties.collectAliasNames(ownNames);
+            for (String name : ownNames) {
+                names.add(name.toLowerCase(locale));
+            }
+        }
+        if (_unwrappedPropertyHandler != null) {
+            _unwrappedPropertyHandler.collectCaseInsensitivePropertyNamesTo(names);
+        }
+    }
+
     /**
      * Accessor for checking number of deserialized properties.
      */
@@ -1755,7 +1832,9 @@ ClassUtil.getTypeDescription(ct));
         NumberType nt = p.getNumberType();
         if (nt == NumberType.INT) {
             if (delegateDeser != null) {
-                if (!_valueInstantiator.canCreateFromInt()) {
+                // [databind#6652]: `createFromInt()` can use `long` creator too
+                if (!_valueInstantiator.canCreateFromInt()
+                        && !_valueInstantiator.canCreateFromLong()) {
                     Object bean = _valueInstantiator.createUsingDelegate(ctxt,
                             delegateDeser.deserialize(p, ctxt));
                     if (_injectables != null) {
@@ -1768,7 +1847,7 @@ ClassUtil.getTypeDescription(ct));
         }
         if (nt == NumberType.LONG) {
             if (delegateDeser != null) {
-                if (!_valueInstantiator.canCreateFromInt()) {
+                if (!_valueInstantiator.canCreateFromLong()) {
                     Object bean = _valueInstantiator.createUsingDelegate(ctxt,
                             delegateDeser.deserialize(p, ctxt));
                     if (_injectables != null) {
@@ -1962,6 +2041,22 @@ ClassUtil.getTypeDescription(ct));
     }
 
     /**
+     * Variant of {@link #injectValues} to call for an instance just created using
+     * default Creator, before any of values from input are assigned: differs in that
+     * values are also injected for {@code @JacksonInject(useInput = OptBoolean.TRUE)}
+     * (to be overwritten by values from input, if any).
+     *
+     * @since 3.4
+     */
+    protected void injectValuesBeforeInput(DeserializationContext ctxt, Object bean)
+        throws JacksonException
+    {
+        for (ValueInjector injector : _injectables) {
+            injector.inject(ctxt, bean, true);
+        }
+    }
+
+    /**
      * Method called to handle set of one or more unknown properties,
      * stored in their entirety in given {@link TokenBuffer}
      * (as field entries, name and value).
@@ -2009,6 +2104,36 @@ ClassUtil.getTypeDescription(ct));
     }
 
     /**
+     * Helper method for checking whether a property with given name from input,
+     * one that did not match any property, is to be ignored as per
+     * {@code @JsonIgnoreProperties}, {@code @JsonIncludeProperties} and other
+     * name-based ignorals.
+     *<p>
+     * With case-insensitive property matching, names are matched case-insensitively
+     * here too, the same way they would have matched properties. Which properties
+     * are removed is still decided by exact names.
+     *
+     * @since 3.4
+     */
+    protected final boolean _isIgnoredName(String propName) {
+        if (_caseInsensitiveIgnoreChecker != null) {
+            // same Locale as property name matching uses
+            return _caseInsensitiveIgnoreChecker.shouldIgnore(
+                    propName.toLowerCase(_beanProperties.getLocale()));
+        }
+        return IgnorePropertiesUtil.shouldIgnore(propName, _ignorableProps, _includableProps);
+    }
+
+    // @since 3.4
+    private IgnorePropertiesUtil.Checker _constructCaseInsensitiveIgnoreChecker() {
+        if (!_beanProperties.isCaseInsensitive()) {
+            return null;
+        }
+        return IgnorePropertiesUtil.buildCaseInsensitiveCheckerIfNeeded(_ignorableProps,
+                _includableProps, _beanProperties.getLocale());
+    }
+
+    /**
      * Helper method called for an unknown property, when using "vanilla"
      * processing.
      *
@@ -2020,9 +2145,12 @@ ClassUtil.getTypeDescription(ct));
             Object beanOrBuilder, String propName)
         throws JacksonException
     {
-        if (IgnorePropertiesUtil.shouldIgnore(propName, _ignorableProps, _includableProps)) {
+        if (_isIgnoredName(propName)) {
             handleIgnoredProperty(p, ctxt, beanOrBuilder, propName);
         } else if (_anySetter != null) {
+            if (_skipIfAnySetterNotInView(p, ctxt, propName)) {
+                return;
+            }
             try {
                // should we consider return type of any setter?
                 _anySetter.deserializeAndSet(p, ctxt, beanOrBuilder, propName);
@@ -2033,6 +2161,53 @@ ClassUtil.getTypeDescription(ct));
             // Unknown: let's call handler method
             handleUnknownProperty(p, ctxt, beanOrBuilder, propName);
         }
+    }
+
+    /**
+     * Helper method called before passing a property value to "any setter":
+     * if the any-setter is not visible in the active view (if any), value is
+     * skipped (or, if {@link DeserializationFeature#FAIL_ON_UNEXPECTED_VIEW_PROPERTIES}
+     * is enabled, an exception is thrown), same as with regular properties.
+     *
+     * @return {@code true} if value was skipped; {@code false} if it is to be
+     *    passed to any-setter
+     *
+     * @since 3.4
+     */
+    protected boolean _skipIfAnySetterNotInView(JsonParser p, DeserializationContext ctxt,
+            String propName)
+        throws JacksonException
+    {
+        if (_needViewProcesing) {
+            final Class<?> activeView = ctxt.getActiveView();
+            if ((activeView != null) && !_anySetter.visibleInView(activeView)) {
+                handlePropertyNotInView(p, ctxt, propName, activeView);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Method called when a property value is encountered for a property
+     * (or "any setter") not visible in the active view: value is skipped,
+     * unless {@link DeserializationFeature#FAIL_ON_UNEXPECTED_VIEW_PROPERTIES}
+     * is enabled, in which case an exception is thrown.
+     *
+     * @since 3.4
+     */
+    protected void handlePropertyNotInView(JsonParser p, DeserializationContext ctxt,
+            String propName, Class<?> activeView)
+        throws JacksonException
+    {
+        // [databind#437]: fields in other views to be considered as unknown properties
+        if (ctxt.isEnabled(DeserializationFeature.FAIL_ON_UNEXPECTED_VIEW_PROPERTIES)) {
+            ctxt.reportInputMismatch(handledType(),
+                    String.format("Input mismatch while deserializing %s. Property '%s' is not part of current active view '%s'" +
+                            " (disable 'DeserializationFeature.FAIL_ON_UNEXPECTED_VIEW_PROPERTIES' to allow)",
+                            ClassUtil.nameOf(handledType()), propName, activeView.getName()));
+        }
+        p.skipChildren();
     }
 
     /**
@@ -2048,7 +2223,7 @@ ClassUtil.getTypeDescription(ct));
             p.skipChildren();
             return;
         }
-        if (IgnorePropertiesUtil.shouldIgnore(propName, _ignorableProps, _includableProps)) {
+        if (_isIgnoredName(propName)) {
             handleIgnoredProperty(p, ctxt, beanOrClass, propName);
             return;
         }
@@ -2178,14 +2353,7 @@ ClassUtil.getTypeDescription(ct));
             SettableBeanProperty property, Class<?> activeView)
         throws JacksonException
     {
-        if (ctxt.isEnabled(DeserializationFeature.FAIL_ON_UNEXPECTED_VIEW_PROPERTIES)) {
-            ctxt.reportInputMismatch(handledType(),
-                    "Input mismatch while deserializing %s. Property '%s' is not part of current active view '%s'" +
-                            " (disable 'DeserializationFeature.FAIL_ON_UNEXPECTED_VIEW_PROPERTIES' to allow)",
-                    ClassUtil.nameOf(handledType()), property.getName(), activeView.getName());
-        }
-
-        p.skipChildren();
+        handlePropertyNotInView(p, ctxt, property.getName(), activeView);
     }
 
     /**
